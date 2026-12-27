@@ -4,6 +4,7 @@ import type { components } from "./schema.js";
 type WalkthroughData = components["schemas"]["WalkthroughData"];
 
 interface CitationView {
+  repository_id: string;
   commit_sha: string;
   path: WalkthroughText;
   start_line: number;
@@ -33,6 +34,7 @@ interface WalkthroughView {
 // The MCP read and the REST WalkthroughData answer carry the same fields;
 // only `message` is added by the SDK.
 interface ReadView {
+  repository_id: string;
   provider: string;
   provider_host?: string | null;
   repository_name?: WalkthroughText | null;
@@ -122,9 +124,17 @@ function linkedText(text: WalkthroughText): string {
 
 function lineRange(citation: CitationView): string | null {
   const { start_line: start, end_line: end } = citation;
-  if (!Number.isSafeInteger(start) || start < 1) return null;
-  if (!Number.isSafeInteger(end) || end <= start) return String(start);
-  return `${start}-${end}`;
+  // The public contract uses positive uint32 line numbers. An invalid end
+  // must not be silently rendered as a valid single-line citation.
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 1 ||
+    end < start ||
+    end > 0xffffffff
+  )
+    return null;
+  return end === start ? String(start) : `${start}-${end}`;
 }
 
 function citationLabel(citation: CitationView): string {
@@ -137,12 +147,21 @@ function citationLabel(citation: CitationView): string {
   return range === null ? name : `${name}:${range}`;
 }
 
-// A citation links to its pinned commit on the recorded provider host. A read
-// that withholds the repository name, names another provider or carries no
-// full commit keeps the citation as plain text instead of a dead link.
+// A citation links to its pinned commit on the recorded provider host only
+// when it belongs to the repository whose name the read provides. Missing
+// identity, mismatched repository, or invalid coordinates stay plain text.
 function citationTarget(read: ReadView, citation: CitationView): string | null {
   const { provider } = read;
   if (provider !== "github" && provider !== "gitlab") return null;
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  const repositoryId = read.repository_id;
+  if (
+    typeof repositoryId !== "string" ||
+    !uuid.test(repositoryId) ||
+    typeof citation.repository_id !== "string" ||
+    repositoryId.toLowerCase() !== citation.repository_id.toLowerCase()
+  )
+    return null;
   const host = read.provider_host;
   if (typeof host !== "string" || !/^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(host))
     return null;
@@ -166,12 +185,9 @@ function citationTarget(read: ReadView, citation: CitationView): string | null {
   const encodedPath = parts.map(encodeURIComponent).join("/");
   const prefix = provider === "gitlab" ? "/-/blob/" : "/blob/";
   const range = lineRange(citation);
+  if (range === null) return null;
   const anchor =
-    range === null
-      ? ""
-      : provider === "gitlab"
-        ? `#L${range}`
-        : `#L${range.replace("-", "-L")}`;
+    provider === "gitlab" ? `#L${range}` : `#L${range.replace("-", "-L")}`;
   return httpUrl(
     `https://${host}/${encodedRepository}${prefix}${sha}/${encodedPath}${anchor}`,
   );

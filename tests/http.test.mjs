@@ -4527,6 +4527,61 @@ test("renderWalkthroughMarkdown links citations on the recorded provider host an
   );
 });
 
+test("renderWalkthroughMarkdown never links a citation to a different repository", () => {
+  const repositoryId = "abcdef01-0000-7000-8000-00000000000a";
+  const read = storedWalkthrough({
+    provider: "gitlab",
+    provider_host: "gitlab.acme.example",
+    repository_id: repositoryId.toUpperCase(),
+  });
+  const first = read.walkthrough.parts[0].explanation[0].citation;
+  const second = read.walkthrough.parts[0].explanation[1].citation;
+  first.repository_id = "00000000-0000-7000-8000-000000000009";
+  second.repository_id = repositoryId;
+
+  const markdown = renderWalkthroughMarkdown(read);
+  assert.ok(
+    markdown.includes("Removed the direct query. (src/cache.rs:14-16)"),
+  );
+  assert.ok(
+    markdown.includes(
+      `[src/lib.rs:3](https://gitlab.acme.example/acme/api/-/blob/${comparedHead}/src/lib.rs#L3)`,
+    ),
+  );
+  // Missing or malformed repository information must fail closed as well.
+  for (const repositoryId of [undefined, null, "", "not-a-uuid"]) {
+    first.repository_id = repositoryId;
+    assert.ok(
+      renderWalkthroughMarkdown(read).includes(
+        "Removed the direct query. (src/cache.rs:14-16)",
+      ),
+    );
+  }
+  read.repository_id = undefined;
+  assert.doesNotMatch(renderWalkthroughMarkdown(read), /\]\(https:/);
+});
+
+test("renderWalkthroughMarkdown preserves citation paths without linking invalid line ranges", () => {
+  for (const [start, end] of [
+    [0, 1],
+    [2, 1],
+    [1, 0],
+    [1.5, 2],
+    [1, 2.5],
+    [1, 2 ** 32],
+    ["1", 1],
+  ]) {
+    const read = storedWalkthrough();
+    const citation = read.walkthrough.parts[0].explanation[0].citation;
+    citation.start_line = start;
+    citation.end_line = end;
+    const markdown = renderWalkthroughMarkdown(read);
+    assert.ok(markdown.includes("Removed the direct query. (src/cache.rs)"));
+    assert.doesNotMatch(markdown, /src\/cache\.rs\]\(/);
+    assert.ok(markdown.includes("[src/lib.rs:3]("));
+  }
+});
+
 test("renderWalkthroughMarkdown keeps repository and model text as text", () => {
   const hostile =
     "Ship [click](https://evil.example) <img src=x onerror=alert(1)> `sudo` *now* _fast_ ~tilted~ |pipe| # heading @octocat https://evil.example/a www.evil.example\n\n- not a list\n1. not ordered";
